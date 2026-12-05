@@ -42,8 +42,10 @@ export const messageData = messageSummary.extend({
   mentionsEveryone: z.boolean(), createdAt: z.iso.datetime(), editedAt: z.iso.datetime().nullable(),
 });
 export const emojiShape = z.strictObject({ id: id.nullable(), name: z.string().nullable(), animated: z.boolean() });
-const commandName = z.string().regex(/^[-_\u02BC\p{L}\p{N}\p{sc=Deva}\p{sc=Thai}]{1,32}$/u)
-  .refine((s) => s === s.toLowerCase());
+const commandName = z.string().min(1).max(64)
+  .refine((s) => [...s].length <= 32 &&
+    /^[-_\u02BC\p{L}\p{N}\p{sc=Deva}\p{sc=Thai}]+$/u.test(s) && s === s.toLowerCase())
+  .meta({ maxLength: 32 });
 export const commandOption = z.strictObject({
   name: commandName, description: z.string().trim().min(1).max(100),
   type: z.enum(["string", "integer", "number", "boolean"]), required: z.boolean().default(false),
