@@ -102,7 +102,7 @@ ID を省略するとリモート MCP 定義と Skills だけのポータブル�
 | メッセージ | 作成・編集・削除。本文、添付メタデータ、同一チャンネル内の返信先、メンション、投稿時刻、URL。履歴は許可された人間とこの Bot の投稿のみ。 |
 | リアクション | Unicode / カスタム絵文字の追加・削除を別々に購読。キャッシュにない場合も対象メッセージを取得。Tools で一覧、許可された反応ユーザー、追加、Bot 自身の反応の削除。承認としては扱いません。 |
 | 標準コマンド | グローバル `/ask prompt:…` を Dots に届けます。Guild で利用でき、Bot DM では `dm: true` の場合に利用できます。許可ユーザーと対象チャンネルの ACL が適用されます。`/status`、`/help`、`/channel [mode]` は内部処理でイベントとしては配信しません。 |
-| 動的コマンド | `discord_create_command` / `discord_update_command` / `discord_delete_command`、一覧・再同期。Guild 単位（管理フラグとオーナーの `Manage Server` が必要）、または global（専用管理フラグが必要）。`purpose` は Dots 向けの用途、引数は string/integer/number/boolean。ブリッジでコードを実行する機能ではありません。 |
+| 動的コマンド | `discord_create_command` / `discord_update_command` / `discord_delete_command`、一覧・再同期。既定は global（専用管理フラグが必要）。ユーザーが Guild 限定を求めた場合は Guild 単位（管理フラグとオーナーの `Manage Server` が必要）にもできます。`purpose` は Dots 向けの用途、引数は string/integer/number/boolean。ブリッジでコードを実行する機能ではありません。 |
 | チャンネル・スレッド | 許可されたテキスト・アナウンス・フォーラム・カテゴリを探索。許可カテゴリ内でテキストチャンネル作成、名前・トピックの変更、既存メッセージからの公開スレッド、フォーラム投稿。権限上書きの変更は不可。 |
 | 添付 | 常にメタデータを提供。`discord_get_attachment` で許可済みメッセージの Discord CDN から最大 1 MiB の inline image（PNG/JPEG/GIF/WebP）または base64。`discord_send_file` は inline base64 のみ（1 MiB 以下、任意 URL の取得は不可）。 |
 

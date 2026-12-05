@@ -206,6 +206,33 @@ test("ask is registered globally for guilds and optionally Bot DMs, not per guil
   db.db.close();
 });
 
+test("Dots-created slash commands default to the global scope", async () => {
+  const db = store();
+  const baseAccess = dmAccess(db);
+  const access = new Access(policySchema.parse({ owner: human, dm: true, manageGlobalCommands: true }),
+    db, baseAccess.client, owner);
+  const registered: object[][] = [];
+  const commands = new Commands(db, true, async (scope, body) => {
+    expect(scope).toBeNull();
+    registered.push(body);
+  });
+  const events = new Events(db, access, [], log);
+  const interactions = new Interactions(db, access.client, access, commands, events);
+  const tools = new Tools(log);
+  registerDiscordTools(tools, access, db, commands, interactions);
+
+  const result = await tools.call("discord_create_command", {
+    definition: { name: "workflow", description: "Run a workflow", purpose: "Handle a request" },
+    idempotencyKey: "create-global-workflow",
+  }, owner);
+  expect(result).toMatchObject({ isError: false, structuredContent: { name: "workflow", guildId: null, synced: true } });
+  expect(commands.get(null, "workflow")?.guildId).toBeNull();
+  expect(registered[0]?.find((command) => (command as { name?: string }).name === "workflow")).toMatchObject({
+    contexts: [InteractionContextType.Guild, InteractionContextType.BotDM],
+  });
+  db.db.close();
+});
+
 test("interactions defer privately, route typed options without exposing tokens, respond once and reject expired replies", async () => {
   const db = store();
   const requests: { method: string; body: object }[] = [];

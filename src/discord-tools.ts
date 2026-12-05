@@ -30,6 +30,13 @@ const objectChannel = location.extend({
 });
 const ok = input({ ok: z.literal(true) });
 const guildScope = id.nullable().describe("Guild ID for guild commands; null for global commands.");
+const managedCommandDefinition = z.strictObject({
+  name: commandDefinition.shape.name,
+  description: commandDefinition.shape.description,
+  purpose: commandDefinition.shape.purpose,
+  guildId: id.nullable().default(null).describe("Guild ID for guild-only commands; omit or use null for global commands."),
+  options: commandDefinition.shape.options,
+}).refine((d) => new Set(d.options.map((o) => o.name)).size === d.options.length, "Duplicate option names");
 const receipt = input({ name: z.string(), guildId: guildScope, synced: z.boolean() });
 const outgoing = input({ messages: z.array(messageSummary) });
 const write = { write: true, idempotent: true };
@@ -262,13 +269,13 @@ export function registerDiscordTools(tools: Tools, access: Access, store: Store,
       if (a.guildId !== null) await access.guildOwner(a.guildId);
       return { commands: commands.list(a.guildId), reserved, synced: commands.status(a.guildId) };
     });
-  tools.add("discord_create_command", "Register Discord slash command", "Register a named workflow for Dots. Invocations become events, not executable bridge code. Responses are private.",
-    input({ definition: commandDefinition, ...key }), receipt, async (a, owner) => {
+  tools.add("discord_create_command", "Register Discord slash command", "Register a global command by default; set a guildId only when the user requests guild-only availability. Invocations become events, not executable bridge code. Responses are private.",
+    input({ definition: managedCommandDefinition, ...key }), receipt, async (a, owner) => {
       const d = a.definition; await commandScope(d.guildId);
       return store.once(owner, "create_command", a.idempotencyKey, a, () => commands.mutate(d.guildId, "create", d.name, d));
     }, write);
-  tools.add("discord_update_command", "Update Discord slash command", "Replace a dynamic command definition, optionally rename it. Scope does not change.",
-    input({ currentName: label, definition: commandDefinition, ...key }), receipt, async (a, owner) => {
+  tools.add("discord_update_command", "Update Discord slash command", "Replace a dynamic command definition, optionally rename it. Scope does not change; omit guildId for a global command.",
+    input({ currentName: label, definition: managedCommandDefinition, ...key }), receipt, async (a, owner) => {
       const d = a.definition; await commandScope(d.guildId);
       return store.once(owner, "update_command", a.idempotencyKey, a, () => commands.mutate(d.guildId, "update", a.currentName, d));
     }, { ...write, destructive: true });
