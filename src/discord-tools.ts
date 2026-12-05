@@ -289,7 +289,7 @@ export function registerDiscordTools(tools: Tools, access: Access, store: Store,
     (a, owner) => interactions.respond(owner, a.interactionId, a.text), write);
 
   tools.add("discord_send_file", "Upload file to Discord", "Upload inline base64 bytes (≤1 MiB) to a permitted channel or thread. Does not fetch URLs.",
-    input({ ...channel, ...key, filename: z.string().min(1).max(100).regex(/^[\p{L}\p{N} ._-]+$/u),
+    input({ ...channel, ...key, filename: z.string().min(1).max(100).refine((s) => /^[\p{L}\p{N} ._-]+$/u.test(s)),
       base64: z.string().max(Math.ceil(fileCap / 3) * 4), caption: short.optional() }), messageSummary, async (a, owner) => {
       const c = await sendable(a.channelId);
       const data = Buffer.from(a.base64, "base64");

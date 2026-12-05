@@ -7,6 +7,7 @@ import { policySchema } from "../src/config.ts";
 import { splitMessage } from "../src/discord-data.ts";
 import { registerDiscordTools } from "../src/discord-tools.ts";
 import { Events } from "../src/events.ts";
+import { commandDefinition } from "../src/event-schema.ts";
 import { Gateway } from "../src/gateway.ts";
 import { Interactions } from "../src/interactions.ts";
 import { mcpApp } from "../src/mcp.ts";
@@ -219,6 +220,37 @@ test("Discord writes suppress mentions, split text, and claim dedupe keys before
   await expect(db.once(owner, "lost", "stable", {}, async () => { writes++; throw new Error("timed out"); })).rejects.toThrow();
   await expect(db.once(owner, "lost", "stable", {}, async () => { writes++; })).rejects.toThrow("uncertain");
   expect(writes).toBe(1);
+  db.db.close();
+});
+
+test("public tool and event schemas omit Unicode regexes while runtime accepts Unicode names", async () => {
+  const db = store();
+  const access = dmAccess(db, {}, { isSendable: () => true, send: async () => rawMessage() });
+  const commands = new Commands(db, true, async () => {});
+  const events = new Events(db, access, [], log);
+  const tools = new Tools(log);
+  registerDiscordTools(tools, access, db, commands, new Interactions(db, access.client, access, commands, events));
+  const schemas = [
+    ...[...tools.entries.values()].flatMap(({ spec }) => [spec.inputSchema, spec.outputSchema]),
+    ...events.list().events.flatMap((event) => [event.inputSchema, event.payloadSchema]),
+  ];
+  const patterns = (value: unknown): string[] => {
+    if (Array.isArray(value)) return value.flatMap(patterns);
+    if (!value || typeof value !== "object") return [];
+    return Object.entries(value).flatMap(([key, child]) =>
+      key === "pattern" && typeof child === "string" ? [child] : patterns(child));
+  };
+  expect(patterns(schemas).some((pattern) => /\\p\{/.test(pattern))).toBe(false);
+  for (const name of ["日本語", "कार्य", "ภาษาไทย"]) {
+    expect(commandDefinition.safeParse({ name, description: "Valid command", purpose: "Test", guildId: null }).success).toBe(true);
+  }
+  expect(commandDefinition.safeParse({ name: "has space", description: "Invalid command", purpose: "Test", guildId: null }).success).toBe(false);
+  expect(await tools.call("discord_send_file", {
+    channelId, idempotencyKey: "unicode-filename", filename: "résumé_日本.txt", base64: "aGVsbG8=",
+  }, owner)).toMatchObject({ isError: false });
+  expect(await tools.call("discord_send_file", {
+    channelId, idempotencyKey: "invalid-filename", filename: "bad/name.txt", base64: "aGVsbG8=",
+  }, owner)).toMatchObject({ isError: true, content: [{ text: expect.stringContaining("filename") }] });
   db.db.close();
 });
 
