@@ -1,0 +1,21 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "dotcordia",
+  "version": "0.1.0",
+  "description": "Use a private Discord workspace to talk to Dots, organize projects, and run recurring commands.",
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "Dotcordia",
+        "shortDescription": "Connect Dots and Discord",
+        "longDescription": "Reply to Discord events, organize conversations, deliver updates, and manage reusable slash commands through your self-hosted bridge.",
+        "category": "Productivity",
+        "capabilities": ["Read", "Write"],
+        "defaultPrompt": [
+          "Monitor Discord messages from my configured test channel and reply in the same thread.",
+          "Help me turn my weekly project update into a Discord slash command."
+        ]
+      }
+    }
+  }
+}

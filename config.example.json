@@ -1,0 +1,19 @@
+{
+  "owner": "111111111111111111",
+  "users": [],
+  "channelAdmins": [],
+  "dm": true,
+  "dmMode": "all",
+  "inheritThreads": true,
+  "manageGlobalCommands": false,
+  "guilds": {
+    "222222222222222222": {
+      "channels": {
+        "333333333333333333": "mentions"
+      },
+      "categories": [],
+      "manageChannels": false,
+      "manageCommands": false
+    }
+  }
+}

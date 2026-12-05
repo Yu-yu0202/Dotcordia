@@ -1,0 +1,22 @@
+services:
+  dotcordia:
+    build: .
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 35s
+    env_file: .env
+    environment:
+      LISTEN_ADDRESS: 0.0.0.0
+      PORT: "3000"
+      CONFIG_PATH: /app/config.json
+      DATABASE_PATH: /app/data/dotcordia.sqlite
+    ports:
+      - "127.0.0.1:3000:3000"
+    volumes:
+      - ./config.json:/app/config.json:ro
+      - bridge-data:/app/data
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+volumes:
+  bridge-data:

@@ -1,0 +1,269 @@
+import { expect, test } from "bun:test";
+import { ChannelType, Collection, MessageFlags, type Channel, type ChatInputCommandInteraction, type Client,
+  type Message, type PartialMessageReaction, type PartialUser } from "discord.js";
+import { Access } from "../src/access.ts";
+import { Commands } from "../src/commands.ts";
+import { policySchema } from "../src/config.ts";
+import { splitMessage } from "../src/discord-data.ts";
+import { registerDiscordTools } from "../src/discord-tools.ts";
+import { Events } from "../src/events.ts";
+import { Gateway } from "../src/gateway.ts";
+import { Interactions } from "../src/interactions.ts";
+import { mcpApp } from "../src/mcp.ts";
+import { Tools } from "../src/tools.ts";
+import { application, bot, channelId, commandId, dmAccess, guildId, human, log, messageId, now, other, owner, secret, store,
+  threadId, url } from "./fixtures.ts";
+
+const subscription = (name: string) => ({ name, delivery: { mode: "webhook", url, secret } });
+const rawMessage = (extra: object = {}) => ({
+  id: messageId, channelId, guildId: null, createdTimestamp: now, editedTimestamp: null, createdAt: new Date(now),
+  editedAt: null, author: { id: human, username: "tester", bot: false }, content: "Hello",
+  mentions: { users: new Map(), roles: new Map(), everyone: false }, attachments: new Collection(),
+  flags: { has: () => false }, url: `https://discord.com/channels/@me/${channelId}/${messageId}`, ...extra,
+}) as unknown as Message;
+const subscribeAndCapture = (db: ReturnType<typeof store>, access: Access) => {
+  const payloads: Array<{ name: string; data: Record<string, unknown> }> = [];
+  const events = new Events(db, access, [], log, async (_, _headers, body, verification) => {
+    const m = JSON.parse(body);
+    if (verification) return { status: 200, body: JSON.stringify({ challenge: m.challenge }) };
+    payloads.push(m);
+    return { status: 204 };
+  });
+  return { events, payloads };
+};
+
+test("Discord gateway converts create, edit, partial deletion and partial reactions; ignores bot loops", async () => {
+  const db = store();
+  const access = dmAccess(db);
+  const { events, payloads } = subscribeAndCapture(db, access);
+  const commands = new Commands(db, true, async () => {});
+  const gateway = new Gateway(access, db, events, new Interactions(db, access.client, access, commands, events), log);
+  for (const type of ["message.created", "message.updated", "message.deleted", "reaction.added", "reaction.removed"]) {
+    await events.subscribe(owner, subscription(`discord.${type}`));
+  }
+  await gateway.message(rawMessage(), false);
+  await gateway.message(rawMessage({ author: { id: bot, bot: true } }), false);
+  await gateway.message(rawMessage({ author: { id: other, bot: false } }), false);
+  await gateway.message(rawMessage({ editedTimestamp: now + 1, editedAt: new Date(now + 1), content: "edited" }), true);
+  const reaction = { message: { channelId, partial: true, fetch: async () => rawMessage() },
+    emoji: { id: other, name: "thumbsup", animated: true } } as unknown as PartialMessageReaction;
+  const user = { id: human, username: "tester", bot: false } as unknown as PartialUser;
+  await gateway.reaction(reaction, user, false, true);
+  await gateway.reaction({ ...reaction, emoji: { id: null, name: "👍" } } as PartialMessageReaction, user, true, false);
+  await gateway.reaction(reaction, { ...user, id: bot } as PartialUser, false, true);
+  await gateway.deleted(rawMessage({ partial: true, author: null }));
+  await gateway.deleted(rawMessage({ id: other, partial: true, author: null }));
+  await events.tick();
+  expect(payloads.map((p) => p.name).sort()).toEqual([
+    "discord.message.created", "discord.message.deleted", "discord.message.updated", "discord.reaction.added", "discord.reaction.removed",
+  ]);
+  expect(payloads.find((p) => p.name === "discord.message.updated")?.data.message).toMatchObject({ content: "edited", id: messageId });
+  expect(payloads.find((p) => p.name === "discord.message.deleted")?.data).toMatchObject({ user: { id: human, username: null } });
+  expect(payloads.find((p) => p.name === "discord.reaction.added")?.data).toMatchObject({ emoji: { id: other, name: "thumbsup", animated: true } });
+  expect(payloads.find((p) => p.name === "discord.reaction.removed")?.data).toMatchObject({ emoji: { id: null, name: "👍" }, burst: true });
+  db.db.close();
+});
+
+test("Discord ACL requires both static scope and Discord access; threads inherit narrowly and DMs are owner-only", async () => {
+  const db = store();
+  let canView = true;
+  const base = { isDMBased: () => false, isThread: () => false, type: ChannelType.GuildText,
+    guildId, id: channelId, parentId: null, permissionsFor: () => ({ has: () => canView }) };
+  const thread = { ...base, id: threadId, type: ChannelType.PublicThread, parentId: channelId, parent: base, isThread: () => true };
+  const privateThread = { ...thread, id: other, type: ChannelType.PrivateThread };
+  const client = { isReady: () => true, user: { id: bot }, channels: {
+    cache: new Map<string, object>([[channelId, base], [threadId, thread], [other, privateThread]]), fetch: async () => null,
+  }, guilds: { cache: new Map([[guildId, { available: true, members: { fetch: async () => ({}) } }]]) } } as unknown as Client;
+  const access = new Access(policySchema.parse({ owner: human, guilds: { [guildId]: { channels: { [channelId]: "mentions" } } } }),
+    db, client, owner);
+  const allowed = await access.channel(threadId);
+  expect(access.mode(allowed)).toBe("mentions");
+  expect(access.eligibleMode(allowed, false)).toBe(false);
+  expect(access.eligibleMode(allowed, true)).toBe(true);
+  await expect(access.channel(other)).rejects.toThrow();
+  await expect(access.channel(channelId, other)).rejects.toThrow();
+  await expect(access.filter("unrelated-owner", { channelId })).rejects.toThrow();
+  canView = false;
+  await expect(access.channel(channelId)).rejects.toThrow();
+  expect(dmAccess(db).scope({ id: channelId, type: ChannelType.DM, recipientIds: [other] } as Channel)).toBe(false);
+  db.db.close();
+});
+
+test("fresh thread authorization fetches its parent and grants no access from a stale parent cache", async () => {
+  const db = store();
+  let canView = true;
+  const parent = {
+    isDMBased: () => false, isThread: () => false, type: ChannelType.GuildText,
+    guildId, id: channelId, parentId: null, permissionsFor: () => ({ has: () => canView }),
+  };
+  const thread = { ...parent, id: threadId, type: ChannelType.PublicThread, parentId: channelId, isThread: () => true,
+    parent };
+  const fetches: string[] = [];
+  const client = { user: { id: bot }, isReady: () => true,
+    channels: { cache: new Map(), fetch: async (id: string) => {
+      fetches.push(id);
+      if (id === channelId) { canView = false; return parent; }
+      return thread;
+    } },
+    guilds: { fetch: async () => {}, cache: new Map([[guildId, { available: true,
+      members: { fetch: async () => ({}) } }]]) },
+  } as unknown as Client;
+  const access = new Access(policySchema.parse({ owner: human, guilds: { [guildId]: { channels: { [channelId]: "all" } } } }), db, client, owner);
+  await expect(access.channel(threadId, human, true)).rejects.toThrow();
+  expect(fetches).toEqual([threadId, channelId]);
+  db.db.close();
+});
+
+test("cold DM cache can be resolved without a recipient getter before the REST fetch", async () => {
+  const db = store();
+  let forced: boolean | undefined;
+  const partial = { type: ChannelType.DM, get recipientId() { throw new Error("No recipientIds yet"); } };
+  const full = { type: ChannelType.DM, id: channelId, recipientIds: [human], isDMBased: () => true, isThread: () => false };
+  const client = { user: { id: bot }, isReady: () => true, channels: {
+    cache: new Map([[channelId, partial]]),
+    fetch: async (_id: string, options: { force?: boolean }) => { forced = options.force; return full; },
+  } } as unknown as Client;
+  const access = new Access(policySchema.parse({ owner: human, dm: true }), db, client, owner);
+  expect(await access.channel(channelId)).toBe(full as unknown as Channel);
+  expect(forced).toBe(true);
+  db.db.close();
+});
+
+test("command registry persists desired state and converges after an interrupted Discord sync", async () => {
+  const db = store();
+  let fail = true;
+  const batches: object[][] = [];
+  let commands = new Commands(db, true, async (_, body) => { batches.push(body); if (fail) throw new Error("unavailable"); });
+  const definition = { name: "news", description: "Read the news", guildId, purpose: "Summarize the news", options: [
+    { name: "topic", type: "string" as const, description: "A topic", required: false },
+    { name: "where", type: "string" as const, description: "Where", required: true },
+  ] };
+  expect(await commands.mutate(guildId, "create", "news", definition)).toMatchObject({ synced: false });
+  expect(commands.status(guildId)).toBe(false);
+  fail = false;
+  commands = new Commands(db, true, async (_, body) => { batches.push(body); });
+  expect(commands.get(guildId, "news")).toEqual(definition);
+  await commands.sync(guildId, true);
+  expect(batches.at(-1)?.at(-1)).toMatchObject({ name: "news", options: [{ name: "where", required: true }, { name: "topic" }] });
+  expect(commands.status(guildId)).toBe(true);
+  await commands.mutate(guildId, "update", "news", { ...definition, name: "headlines" });
+  expect(commands.get(guildId, "headlines")?.purpose).toBe("Summarize the news");
+  await commands.mutate(guildId, "delete", "headlines");
+  expect(commands.list(guildId)).toEqual([]);
+  expect(batches.at(-1)).toHaveLength(4);
+  await expect(commands.mutate(guildId, "create", "ask", { ...definition, name: "ask" })).rejects.toThrow("reserved");
+  db.db.close();
+});
+
+test("interactions defer privately, route typed options without exposing tokens, respond once and reject expired replies", async () => {
+  const db = store();
+  const requests: { method: string; body: object }[] = [];
+  const newReplyId = "121212121212121212";
+  const rest = {
+    patch: async (_: string, request: { body: object }) => { requests.push({ method: "PATCH", body: request.body }); return { id: newReplyId }; },
+    post: async (_: string, request: { body: object }) => { requests.push({ method: "POST", body: request.body }); return { id: newReplyId }; },
+  };
+  const access = dmAccess(db, rest);
+  const { events, payloads } = subscribeAndCapture(db, access);
+  const commands = new Commands(db, true, async () => {});
+  await commands.sync(null, false);
+  await events.subscribe(owner, subscription("discord.command.invoked"));
+  let clock = Date.now();
+  const interactions = new Interactions(db, access.client, access, commands, events, () => clock);
+  const deferred: unknown[] = [];
+  const interaction = {
+    id: messageId, channelId, guildId: null, commandGuildId: null, commandName: "ask", commandId,
+    user: { id: human, username: "tester" }, applicationId: application, token: "private-token",
+    createdTimestamp: clock, options: { data: [{ name: "prompt", value: "Summarize this" }] },
+    deferReply: async (o: unknown) => { deferred.push(o); }, editReply: async () => { throw new Error("Unexpected edit"); },
+  } as unknown as ChatInputCommandInteraction;
+  await interactions.accept(interaction);
+  expect(deferred).toEqual([{ flags: MessageFlags.Ephemeral }]);
+  await events.tick();
+  expect(payloads[0]?.data).toMatchObject({ interactionId: messageId, visibility: "private", options: { prompt: "Summarize this" } });
+  expect(JSON.stringify(payloads)).not.toContain("private-token");
+  const content = "x".repeat(2100);
+  const response = await interactions.respond(owner, messageId, content);
+  expect(response).toEqual({ interactionId: messageId, messageIds: [newReplyId, newReplyId], visibility: "private" });
+  expect(await interactions.respond(owner, messageId, content)).toEqual(response);
+  expect(requests).toHaveLength(2);
+  expect(requests[1]).toMatchObject({ method: "POST", body: { flags: MessageFlags.Ephemeral, allowed_mentions: { parse: [] } } });
+  await expect(interactions.respond(owner, messageId, "different response")).rejects.toThrow("different arguments");
+  const rotated = new Interactions(db, access.client, new Access(access.cfg, db, access.client, "new-principal"),
+    commands, events, () => clock);
+  await expect(rotated.respond("new-principal", messageId, content)).rejects.toThrow("unknown or expired");
+  clock += 15 * 60_000 + 10;
+  await expect(interactions.respond(owner, messageId, content)).rejects.toThrow("expired");
+  db.db.close();
+});
+
+test("Discord writes suppress mentions, split text, and claim dedupe keys before an ambiguous write", async () => {
+  const db = store();
+  const sent: object[] = [];
+  const access = dmAccess(db, {}, { isSendable: () => true, send: async (payload: object) => {
+    sent.push(payload); return rawMessage();
+  } });
+  const commands = new Commands(db, true, async () => {});
+  const tools = new Tools(log);
+  registerDiscordTools(tools, access, db, commands, new Interactions(db, access.client, access, commands,
+    new Events(db, access, [], log)));
+  const args = { channelId, text: "@everyone " + "あ".repeat(2300), idempotencyKey: "stable" };
+  const first = await tools.call("discord_send_message", args, owner);
+  expect(first).toMatchObject({ isError: false });
+  expect(await tools.call("discord_send_message", args, owner)).toEqual(first);
+  expect(sent).toHaveLength(2);
+  expect(sent[0]).toMatchObject({ allowedMentions: { parse: [], repliedUser: false }, enforceNonce: true });
+  expect(await tools.call("discord_send_message", { ...args, text: "different" }, owner)).toMatchObject({ isError: true });
+  expect(await tools.call("discord_send_message", { ...args, channelId: other }, owner)).toMatchObject({ isError: true });
+  let writes = 0;
+  await expect(db.once(owner, "lost", "stable", {}, async () => { writes++; throw new Error("timed out"); })).rejects.toThrow();
+  await expect(db.once(owner, "lost", "stable", {}, async () => { writes++; })).rejects.toThrow("uncertain");
+  expect(writes).toBe(1);
+  db.db.close();
+});
+
+test("an allowed Discord DM leads to an authenticated same-channel MCP reply", async () => {
+  const db = store();
+  const sends: object[] = [];
+  const m = rawMessage();
+  const access = dmAccess(db, {}, {
+    isSendable: () => true, isTextBased: () => true, messages: { fetch: async () => m },
+    send: async (options: object) => { sends.push(options); return rawMessage({ id: commandId }); },
+  });
+  const { events, payloads } = subscribeAndCapture(db, access);
+  const tools = new Tools(log);
+  const commands = new Commands(db, true, async () => {});
+  const interactions = new Interactions(db, access.client, access, commands, events);
+  const gateway = new Gateway(access, db, events, interactions, log);
+  registerDiscordTools(tools, access, db, commands, interactions);
+  const app = mcpApp({ publicUrl: "https://bridge.example/mcp", events, tools, log, ready: () => true,
+    auth: { challenge: "Bearer", metadata: {}, verify: async (h) => h === "Bearer test-oauth" ? owner : null } });
+  const rpc = async (method: string, params: object) => {
+    const r = await app.request("/mcp", { method: "POST",
+      headers: { authorization: "Bearer test-oauth", "content-type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) });
+    return r.json();
+  };
+  const s = await rpc("events/subscribe", { ...subscription("discord.message.created"), arguments: { channelId } });
+  expect(s.result).toHaveProperty("id");
+  await gateway.message(m, false);
+  await events.tick();
+  const event = payloads[0]!;
+  const call = { name: "discord_reply", arguments: { channelId: event.data.channelId,
+    messageId: (event.data.message as { id: string }).id, text: "Reply in DM", idempotencyKey: "fixture-event:reply" } };
+  expect((await rpc("tools/call", call)).result).toMatchObject({ isError: false, structuredContent: { messages: [{ id: commandId }] } });
+  expect((await rpc("tools/call", call)).result).toMatchObject({ isError: false });
+  expect(sends).toHaveLength(1);
+  expect(sends[0]).toMatchObject({ reply: { messageReference: messageId, failIfNotExists: true }, content: "Reply in DM" });
+  db.db.close();
+});
+
+test("message splitter handles repeated fences, long code lines and UTF-16 emoji", () => {
+  const text = `Intro\n\`\`\`ts\n${"🙂".repeat(2100)}\n\`\`\`\nDone`;
+  const parts = splitMessage(text);
+  expect(parts.length).toBeGreaterThan(2);
+  expect(parts.every((p) => p.length <= 2000 && !/[\uD800-\uDBFF]$/.test(p))).toBe(true);
+  expect(parts.slice(1, -1).every((p) => p.startsWith("```ts\n") && p.endsWith("```"))).toBe(true);
+  expect(parts.join("").match(/🙂/gu)).toHaveLength(2100);
+  expect(parts.at(-1)).toEndWith("Done");
+});
