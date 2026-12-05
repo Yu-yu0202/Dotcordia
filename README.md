@@ -101,12 +101,12 @@ ID を省略するとリモート MCP 定義と Skills だけのポータブル�
 | --- | --- |
 | メッセージ | 作成・編集・削除。本文、添付メタデータ、同一チャンネル内の返信先、メンション、投稿時刻、URL。履歴は許可された人間とこの Bot の投稿のみ。 |
 | リアクション | Unicode / カスタム絵文字の追加・削除を別々に購読。キャッシュにない場合も対象メッセージを取得。Tools で一覧、許可された反応ユーザー、追加、Bot 自身の反応の削除。承認としては扱いません。 |
-| 標準コマンド | `/ask prompt:…` を Dots に届けます。`/status`、`/help`、`/channel [mode]` は内部処理でイベントとしては配信しません。 |
-| 動的コマンド | `discord_create_command` / `discord_update_command` / `discord_delete_command`、一覧・再同期。Guild 単位（管理フラグとオーナーの `Manage Server` が必要）、または global（専用管理フラグが必要）。`purpose` は Dots 向けの用途、引数は string/integer/number/boolean。ブリッジでコードを実行する機能ではありません。 |
+| 標準コマンド | グローバル `/ask prompt:…` を Dots に届けます。Guild で利用でき、Bot DM では `dm: true` の場合に利用できます。許可ユーザーと対象チャンネルの ACL が適用されます。`/status`、`/help`、`/channel [mode]` は内部処理でイベントとしては配信しません。 |
+| 動的コマンド | `discord_create_command` / `discord_update_command` / `discord_delete_command`、一覧・再同期。既定は global（専用管理フラグが必要）。ユーザーが Guild 限定を求めた場合は Guild 単位（管理フラグとオーナーの `Manage Server` が必要）にもできます。`purpose` は Dots 向けの用途、引数は string/integer/number/boolean。ブリッジでコードを実行する機能ではありません。 |
 | チャンネル・スレッド | 許可されたテキスト・アナウンス・フォーラム・カテゴリを探索。許可カテゴリ内でテキストチャンネル作成、名前・トピックの変更、既存メッセージからの公開スレッド、フォーラム投稿。権限上書きの変更は不可。 |
 | 添付 | 常にメタデータを提供。`discord_get_attachment` で許可済みメッセージの Discord CDN から最大 1 MiB の inline image（PNG/JPEG/GIF/WebP）または base64。`discord_send_file` は inline base64 のみ（1 MiB 以下、任意 URL の取得は不可）。 |
 
-* **単一オーナーの信頼モデル。** MCP 接続は設定したオーナーの権限のみ。DM はオーナーと Bot の 1 対 1 に限定します。`users` の利用者は Discord 側からイベントを発生させられますが、別々の Dots アカウントや記憶で分離されません。オーナーの Dots に入力してよい利用者だけを許可してください。
+* **単一オーナーの信頼モデル。** MCP 接続は設定したオーナーの権限のみ。`dm: true` のとき、DM はオーナーまたは `users` に登録した利用者それぞれと Bot の 1 対 1 に限定します。`users` の利用者は Discord 側からイベントを発生させられますが、別々の Dots アカウントや記憶で分離されません。オーナーの Dots に入力してよい利用者だけを許可してください。
 * Guild、Channel の許可は `config.json` に明示します。Discord 側でも Bot とオーナーの閲覧権限・履歴閲覧権限を確認し、イベントでは実行者も確認します。スレッドは承認済みの親の公開スレッドだけで、`inheritThreads: false` の場合はそのスレッド ID 自体の許可も必要です。プライベートスレッド・グループ DM・音声チャンネルは対象外です。
 * `/channel` の **`all`** は許可利用者の全対象イベント、**`mentions`** は Bot メンションまたは Bot メッセージへの返信、対象が Bot 自身の投稿か Bot 宛ての投稿であるリアクションを扱います。`/ask` と動的コマンドは明示的な呼び出しなので `mentions` でも有効です。**`off`** はイベントを止めますが、許可済みサーバー・チャンネルの MCP Tools 権限は残ります。モード変更はオーナーか `channelAdmins`（Guild では Discord 側でも `Manage Channels` が必要）に限定し、SQLite に保存します。親設定はスレッドに継承しますが、個別設定が優先です。
 * ACL を取り消すには、許可対象を `config.json` から除いて再起動するか、Discord 側でアクセスを取り消します。イベント配送直前にも確認します。設定は再起動時に読み込みます。`manageChannels` を有効にした Guild の許可カテゴリ内で作成したチャンネルは、当該カテゴリにある間、自動で対象に加わります。作成されたチャンネルを除外したい場合は許可外カテゴリに移すか、構造管理・カテゴリ許可を解除してください。`off` だけでは読み取り許可は失効しません。

@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import { ChannelType, Collection, MessageFlags, type Channel, type ChatInputCommandInteraction, type Client,
+import { ApplicationIntegrationType, ChannelType, Collection, InteractionContextType, MessageFlags,
+  type Channel, type ChatInputCommandInteraction, type Client,
   type Message, type PartialMessageReaction, type PartialUser } from "discord.js";
 import { Access } from "../src/access.ts";
 import { Commands } from "../src/commands.ts";
@@ -65,7 +66,7 @@ test("Discord gateway converts create, edit, partial deletion and partial reacti
   db.db.close();
 });
 
-test("Discord ACL requires both static scope and Discord access; threads inherit narrowly and DMs are owner-only", async () => {
+test("Discord ACL requires both static scope and Discord access; threads inherit narrowly and DMs are allowlisted", async () => {
   const db = store();
   let canView = true;
   const base = { isDMBased: () => false, isThread: () => false, type: ChannelType.GuildText,
@@ -87,6 +88,65 @@ test("Discord ACL requires both static scope and Discord access; threads inherit
   canView = false;
   await expect(access.channel(channelId)).rejects.toThrow();
   expect(dmAccess(db).scope({ id: channelId, type: ChannelType.DM, recipientIds: [other] } as Channel)).toBe(false);
+  db.db.close();
+});
+
+test("global ask accepts an allowlisted user in their Bot DM when DMs are enabled", async () => {
+  const db = store();
+  const dm = { type: ChannelType.DM, id: channelId, recipientIds: [other],
+    isDMBased: () => true, isThread: () => false };
+  const client = { isReady: () => true, user: { id: bot }, channels: {
+    cache: new Map([[channelId, dm]]), fetch: async (id: string) => id === channelId ? dm : null,
+  } } as unknown as Client;
+  const access = new Access(policySchema.parse({ owner: human, users: [other], dm: true }), db, client, owner);
+  const { events, payloads } = subscribeAndCapture(db, access);
+  await events.subscribe(owner, subscription("discord.command.invoked"));
+  const commands = new Commands(db, true, async () => {});
+  await commands.sync(null, false);
+  const interactions = new Interactions(db, client, access, commands, events);
+  const interaction = {
+    id: messageId, channelId, guildId: null, commandGuildId: null, commandName: "ask", commandId,
+    user: { id: other, username: "authorized" }, applicationId: application, token: "private-token",
+    createdTimestamp: now, options: { data: [{ name: "prompt", value: "Hello" }] },
+    deferReply: async () => {}, editReply: async () => {},
+  } as unknown as ChatInputCommandInteraction;
+
+  await interactions.accept(interaction);
+  await events.tick();
+  expect(payloads[0]?.data).toMatchObject({
+    user: { id: other, username: "authorized" }, options: { prompt: "Hello" }, visibility: "private",
+  });
+  db.db.close();
+});
+
+test("MCP channel tools can reply in an allowlisted user's Bot DM", async () => {
+  const db = store();
+  const sent: object[] = [];
+  const dm = { type: ChannelType.DM, id: channelId, recipientIds: [other],
+    isDMBased: () => true, isThread: () => false, isSendable: () => true, isTextBased: () => true,
+    messages: { fetch: async () => rawMessage() },
+    send: async (message: object) => { sent.push(message); return rawMessage(); } };
+  const client = { isReady: () => true, user: { id: bot }, channels: {
+    cache: new Map([[channelId, dm]]), fetch: async (id: string) => id === channelId ? dm : null,
+  } } as unknown as Client;
+  const access = new Access(policySchema.parse({ owner: human, users: [other], dm: true }), db, client, owner);
+  const commands = new Commands(db, true, async () => {});
+  const events = new Events(db, access, [], log);
+  const interactions = new Interactions(db, client, access, commands, events);
+  const tools = new Tools(log);
+  registerDiscordTools(tools, access, db, commands, interactions);
+
+  const result = await tools.call("discord_reply", {
+    channelId, messageId, text: "Reply to the authorized user", idempotencyKey: "reply-allowlisted-dm",
+  }, owner);
+  expect(result).toMatchObject({ isError: false });
+  expect(sent).toHaveLength(1);
+  expect(sent[0]).toMatchObject({
+    content: "Reply to the authorized user",
+    reply: { messageReference: messageId, failIfNotExists: true },
+  });
+  await expect(access.channel(channelId, other, true)).resolves.toBe(dm as unknown as Channel);
+  await expect(access.channel(channelId, application, true)).rejects.toThrow();
   db.db.close();
 });
 
@@ -151,8 +211,56 @@ test("command registry persists desired state and converges after an interrupted
   expect(commands.get(guildId, "headlines")?.purpose).toBe("Summarize the news");
   await commands.mutate(guildId, "delete", "headlines");
   expect(commands.list(guildId)).toEqual([]);
-  expect(batches.at(-1)).toHaveLength(4);
+  expect(batches.at(-1)).toHaveLength(3);
   await expect(commands.mutate(guildId, "create", "ask", { ...definition, name: "ask" })).rejects.toThrow("reserved");
+  db.db.close();
+});
+
+test("ask is registered globally for guilds and optionally Bot DMs, not per guild", async () => {
+  const db = store();
+  const batches = new Map<string | null, object[]>();
+  const commands = new Commands(db, false, async (scope, body) => { batches.set(scope, body); });
+  await commands.sync(null, false);
+  const globalAsk = batches.get(null)?.find((command) => (command as { name?: string }).name === "ask");
+  expect(globalAsk).toMatchObject({
+    integration_types: [ApplicationIntegrationType.GuildInstall],
+    contexts: [InteractionContextType.Guild],
+  });
+  await commands.sync(guildId, false);
+  expect(batches.get(guildId)?.some((command) => (command as { name?: string }).name === "ask")).toBe(false);
+
+  const dmCommands = new Commands(db, true, async (scope, body) => { batches.set(scope, body); });
+  await dmCommands.sync(null, false);
+  expect(batches.get(null)?.find((command) => (command as { name?: string }).name === "ask")).toMatchObject({
+    contexts: [InteractionContextType.Guild, InteractionContextType.BotDM],
+  });
+  db.db.close();
+});
+
+test("Dots-created slash commands default to the global scope", async () => {
+  const db = store();
+  const baseAccess = dmAccess(db);
+  const access = new Access(policySchema.parse({ owner: human, dm: true, manageGlobalCommands: true }),
+    db, baseAccess.client, owner);
+  const registered: object[][] = [];
+  const commands = new Commands(db, true, async (scope, body) => {
+    expect(scope).toBeNull();
+    registered.push(body);
+  });
+  const events = new Events(db, access, [], log);
+  const interactions = new Interactions(db, access.client, access, commands, events);
+  const tools = new Tools(log);
+  registerDiscordTools(tools, access, db, commands, interactions);
+
+  const result = await tools.call("discord_create_command", {
+    definition: { name: "workflow", description: "Run a workflow", purpose: "Handle a request" },
+    idempotencyKey: "create-global-workflow",
+  }, owner);
+  expect(result).toMatchObject({ isError: false, structuredContent: { name: "workflow", guildId: null, synced: true } });
+  expect(commands.get(null, "workflow")?.guildId).toBeNull();
+  expect(registered[0]?.find((command) => (command as { name?: string }).name === "workflow")).toMatchObject({
+    contexts: [InteractionContextType.Guild, InteractionContextType.BotDM],
+  });
   db.db.close();
 });
 
