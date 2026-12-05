@@ -39,7 +39,7 @@ export class Access implements EventAccess {
   scope(channel: Channel): boolean {
     if (channel.type === ChannelType.DM) {
       const recipients = channel.recipientIds?.filter((id) => id !== this.client.user?.id);
-      return this.cfg.dm && recipients?.length === 1 && recipients[0] === this.cfg.owner;
+      return this.cfg.dm && recipients?.length === 1 && this.user(recipients[0]!);
     }
     if (channel.isDMBased()) return false;
     if (!this.cfg.guilds[channel.guildId]) return false;
@@ -106,7 +106,9 @@ export class Access implements EventAccess {
     }
     if (!channel || !this.scope(channel)) throw new Denied();
     if (channel.isDMBased()) {
-      if (user !== this.cfg.owner) throw new Denied();
+      const recipients = channel.type === ChannelType.DM
+        ? channel.recipientIds?.filter((id) => id !== this.client.user?.id) : undefined;
+      if (recipients?.length !== 1 || recipients[0] !== user) throw new Denied();
       return channel;
     }
     if (fresh) await this.refreshGuild(channel.guildId);
@@ -129,7 +131,7 @@ export class Access implements EventAccess {
   }
   async filter(owner: string, filters: Filters) {
     if (!this.current(owner) || (filters.userId && !this.user(filters.userId))) throw new Denied();
-    if (filters.guildId === null && (!this.cfg.dm || (filters.userId && filters.userId !== this.cfg.owner))) throw new Denied();
+    if (filters.guildId === null && !this.cfg.dm) throw new Denied();
     if (filters.guildId) {
       this.guild(filters.guildId);
       if (!filters.channelId) {

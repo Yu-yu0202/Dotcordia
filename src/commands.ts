@@ -44,15 +44,24 @@ export class Commands {
         ...(o.type === "string" ? { max_length: 4000 } : {}),
       })), ...contexts,
     });
-    const builtin = guildId !== null || this.dm ? [
-      build(ask(guildId)),
-      { name: "status", description: "Check Dotcordia delivery status", ...contexts },
-      { name: "help", description: "How to use Dotcordia", ...contexts },
-      { name: "channel", description: "View or set event routing in this channel", ...contexts, options: [{
+    const builtin = guildId === null ? [
+      { ...build(ask(null)), contexts: [InteractionContextType.Guild, ...(this.dm ? [InteractionContextType.BotDM] : [])] },
+      ...(this.dm ? [
+        { name: "status", description: "Check Dotcordia delivery status", ...contexts },
+        { name: "help", description: "How to use Dotcordia", ...contexts },
+        { name: "channel", description: "View or set event routing in this channel", ...contexts, options: [{
+          type: ApplicationCommandOptionType.String, name: "mode", description: "Event delivery mode",
+          choices: ["all", "mentions", "off"].map((v) => ({ name: v, value: v })),
+        }] },
+      ] : []),
+    ] : [
+      { name: "status", description: "Check Dotcordia delivery status" },
+      { name: "help", description: "How to use Dotcordia" },
+      { name: "channel", description: "View or set event routing in this channel", options: [{
         type: ApplicationCommandOptionType.String, name: "mode", description: "Event delivery mode",
         choices: ["all", "mentions", "off"].map((v) => ({ name: v, value: v })),
       }] },
-    ] : [];
+    ];
     const custom = dynamic ? this.list(guildId).map((d) => ({
       ...build(d), ...(guildId === null ? { contexts: [InteractionContextType.Guild, ...(this.dm ? [InteractionContextType.BotDM] : [])] } : {}),
     })) : [];

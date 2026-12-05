@@ -17,7 +17,7 @@ export class Interactions {
     private commands: Commands, private events: Events, private now = Date.now) {}
   async accept(i: ChatInputCommandInteraction) {
     if (i.user.bot || !this.access.user(i.user.id) ||
-        (i.guildId ? !this.access.cfg.guilds[i.guildId] : !this.access.cfg.dm || i.user.id !== this.access.cfg.owner)) {
+        (i.guildId ? !this.access.cfg.guilds[i.guildId] : !this.access.cfg.dm)) {
       await i.reply({ content: "This interaction is not allowed.", flags: MessageFlags.Ephemeral, allowedMentions: allowedMentions() });
       return;
     }
