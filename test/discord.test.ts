@@ -119,6 +119,37 @@ test("global ask accepts an allowlisted user in their Bot DM when DMs are enable
   db.db.close();
 });
 
+test("MCP channel tools can reply in an allowlisted user's Bot DM", async () => {
+  const db = store();
+  const sent: object[] = [];
+  const dm = { type: ChannelType.DM, id: channelId, recipientIds: [other],
+    isDMBased: () => true, isThread: () => false, isSendable: () => true, isTextBased: () => true,
+    messages: { fetch: async () => rawMessage() },
+    send: async (message: object) => { sent.push(message); return rawMessage(); } };
+  const client = { isReady: () => true, user: { id: bot }, channels: {
+    cache: new Map([[channelId, dm]]), fetch: async (id: string) => id === channelId ? dm : null,
+  } } as unknown as Client;
+  const access = new Access(policySchema.parse({ owner: human, users: [other], dm: true }), db, client, owner);
+  const commands = new Commands(db, true, async () => {});
+  const events = new Events(db, access, [], log);
+  const interactions = new Interactions(db, client, access, commands, events);
+  const tools = new Tools(log);
+  registerDiscordTools(tools, access, db, commands, interactions);
+
+  const result = await tools.call("discord_reply", {
+    channelId, messageId, text: "Reply to the authorized user", idempotencyKey: "reply-allowlisted-dm",
+  }, owner);
+  expect(result).toMatchObject({ isError: false });
+  expect(sent).toHaveLength(1);
+  expect(sent[0]).toMatchObject({
+    content: "Reply to the authorized user",
+    reply: { messageReference: messageId, failIfNotExists: true },
+  });
+  await expect(access.channel(channelId, other, true)).resolves.toBe(dm as unknown as Channel);
+  await expect(access.channel(channelId, application, true)).rejects.toThrow();
+  db.db.close();
+});
+
 test("fresh thread authorization fetches its parent and grants no access from a stale parent cache", async () => {
   const db = store();
   let canView = true;

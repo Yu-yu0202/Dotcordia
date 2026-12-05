@@ -108,7 +108,7 @@ export class Access implements EventAccess {
     if (channel.isDMBased()) {
       const recipients = channel.type === ChannelType.DM
         ? channel.recipientIds?.filter((id) => id !== this.client.user?.id) : undefined;
-      if (recipients?.length !== 1 || recipients[0] !== user) throw new Denied();
+      if (recipients?.length !== 1 || (user !== this.cfg.owner && recipients[0] !== user)) throw new Denied();
       return channel;
     }
     if (fresh) await this.refreshGuild(channel.guildId);
