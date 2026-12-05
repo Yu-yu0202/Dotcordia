@@ -234,6 +234,12 @@ test("public tool and event schemas omit Unicode regexes while runtime accepts U
     ...[...tools.entries.values()].flatMap(({ spec }) => [spec.inputSchema, spec.outputSchema]),
     ...events.list().events.flatMap((event) => [event.inputSchema, event.payloadSchema]),
   ];
+  const commandNameSchema = (tools.entries.get("discord_create_command")!.spec.inputSchema as {
+    properties: { definition: { properties: { name: { maxLength: number } } } };
+  }).properties.definition.properties.name;
+  const eventCommandNameSchema = (events.list().events.find(({ name }) => name === "discord.command.invoked")!.payloadSchema as unknown as {
+    properties: { command: { properties: { name: { maxLength: number } } } };
+  }).properties.command.properties.name;
   const patterns = (value: unknown): string[] => {
     if (Array.isArray(value)) return value.flatMap(patterns);
     if (!value || typeof value !== "object") return [];
@@ -241,9 +247,23 @@ test("public tool and event schemas omit Unicode regexes while runtime accepts U
       key === "pattern" && typeof child === "string" ? [child] : patterns(child));
   };
   expect(patterns(schemas).some((pattern) => /\\p\{/.test(pattern))).toBe(false);
+  expect(commandNameSchema.maxLength).toBe(32);
+  expect(eventCommandNameSchema.maxLength).toBe(32);
   for (const name of ["日本語", "कार्य", "ภาษาไทย"]) {
     expect(commandDefinition.safeParse({ name, description: "Valid command", purpose: "Test", guildId: null }).success).toBe(true);
   }
+  const supplementaryName = "𠀀".repeat(17);
+  const supplementaryDefinition = commandDefinition.parse({
+    name: supplementaryName, description: "Valid command", purpose: "Test", guildId: null,
+    options: [{ name: supplementaryName, description: "Valid option", type: "string" }],
+  });
+  expect([...supplementaryDefinition.name]).toHaveLength(17);
+  db.db.run("INSERT INTO commands VALUES (?,?,?)", ["global", supplementaryName, JSON.stringify(supplementaryDefinition)]);
+  expect(commands.list(null)).toEqual([supplementaryDefinition]);
+  expect(commandDefinition.safeParse({
+    name: "𠀀".repeat(32), description: "Valid command", purpose: "Test", guildId: null,
+  }).success).toBe(true);
+  expect(commandDefinition.safeParse({ name: "𠀀".repeat(33), description: "Too long", purpose: "Test", guildId: null }).success).toBe(false);
   expect(commandDefinition.safeParse({ name: "has space", description: "Invalid command", purpose: "Test", guildId: null }).success).toBe(false);
   expect(await tools.call("discord_send_file", {
     channelId, idempotencyKey: "unicode-filename", filename: "résumé_日本.txt", base64: "aGVsbG8=",
