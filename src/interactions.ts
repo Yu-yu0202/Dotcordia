@@ -56,9 +56,11 @@ export class Interactions {
       let c: Awaited<ReturnType<Access["channel"]>> | undefined;
       if (installation.kind === "user") {
         const knownChannel = i.channel;
+        if (i.guildId !== null && (!knownChannel || knownChannel.id !== i.channelId)) throw new Denied();
         location = knownChannel?.id === i.channelId
           ? locate(knownChannel)
           : { guildId: i.guildId, channelId: i.channelId!, threadId: null, parentId: null };
+        if (location.guildId !== i.guildId) throw new Denied();
         userInstall = {
           applicationId: i.applicationId, context: installation.context,
           ...(installation.guildInstallOwner === undefined ? {} : { guildInstallOwner: installation.guildInstallOwner }),
@@ -69,7 +71,6 @@ export class Interactions {
         c = await this.access.channel(i.channelId, i.user.id, true);
         if (i.guildId !== locate(c).guildId) throw new Denied();
         location = locate(c);
-        if (this.access.mode(c) === "off") throw new Denied();
       }
       if (i.commandName === "help") {
         await edit("Use /ask to ask Dots, /status for delivery counts, and /channel for event routing. Enable the relevant subscriptions in ChatGPT Work or Dots.");
@@ -88,6 +89,7 @@ export class Interactions {
         await edit(`Event routing: **${this.access.mode(c)}**`);
         return;
       }
+      if (installation.kind === "guild" && c && this.access.mode(c) === "off") throw new Denied();
       let command;
       if (i.commandName === "ask") command = ask(i.commandGuildId);
       else {

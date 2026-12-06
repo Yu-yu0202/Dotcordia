@@ -35,6 +35,10 @@ const subscribeAndCapture = (db: ReturnType<typeof store>, access: Access) => {
 };
 const userInstallInteraction = (overrides: object = {}) => ({
   id: messageId, channelId, guildId, commandGuildId: null, commandName: "ask", commandId,
+  channel: {
+    type: ChannelType.GuildText, id: channelId, guildId, parentId: null,
+    isDMBased: () => false, isThread: () => false,
+  },
   user: { id: human, username: "tester" }, applicationId: application, token: "private-token",
   context: InteractionContextType.Guild,
   authorizingIntegrationOwners: { [ApplicationIntegrationType.UserInstall]: human },
@@ -204,10 +208,48 @@ test("User Install /ask accepts PrivateChannel without enabling Bot DMs", async 
   const interactions = new Interactions(db, access.client, access, commands, events);
   await interactions.accept(userInstallInteraction({
     guildId: null,
+    channel: { type: ChannelType.GroupDM, id: channelId, isDMBased: () => true, isThread: () => false },
     context: InteractionContextType.PrivateChannel,
   }));
   await events.tick();
   expect(payloads[0]?.data).toMatchObject({ guildId: null, channelId, user: { id: human } });
+  db.db.close();
+});
+
+test("Guild Install controls remain available while channel routing is off", async () => {
+  const db = store();
+  const base = dmAccess(db);
+  const access = new Access(policySchema.parse({
+    owner: human, guilds: { [guildId]: { channels: { [channelId]: "all" } } },
+  }), db, base.client, owner);
+  const channel = {
+    type: ChannelType.GuildText, id: channelId, guildId, parentId: null,
+    isDMBased: () => false, isThread: () => false,
+  } as unknown as Channel;
+  access.channel = async () => channel;
+  const routing = { value: "off" as "all" | "mentions" | "off" };
+  access.mode = () => routing.value;
+  access.setMode = (_channel, _user, _canManage, nextMode) => { routing.value = nextMode; };
+  const commands = new Commands(db, false, async () => {});
+  await commands.sync(null, false);
+  const interactions = new Interactions(db, access.client, access, commands, new Events(db, access, [], log));
+  const results: string[] = [];
+  const guildInstall = (name: string, extra: object = {}) => userInstallInteraction({
+    commandName: name,
+    authorizingIntegrationOwners: { [ApplicationIntegrationType.GuildInstall]: guildId },
+    deferReply: async () => {},
+    editReply: async (payload: { content: string }) => { results.push(payload.content); },
+    options: { data: [], getString: () => "all" },
+    memberPermissions: { has: () => true },
+    ...extra,
+  });
+  await interactions.accept(guildInstall("status"));
+  await interactions.accept(guildInstall("help"));
+  await interactions.accept(guildInstall("channel"));
+  expect(results[0]).toContain("Discord connected");
+  expect(results[1]).toContain("Use /ask");
+  expect(results[2]).toContain("Event routing: **all**");
+  expect(routing.value).toBe("all");
   db.db.close();
 });
 
@@ -231,6 +273,30 @@ test("User Install threads preserve cached parent location and honor the parent'
   }));
   await events.tick();
   expect(payloads).toEqual([]);
+  expect(db.db.query("SELECT id FROM interactions").all()).toEqual([]);
+  db.db.close();
+});
+
+test("Guild User Install interaction without channel metadata is rejected", async () => {
+  const db = store();
+  const base = dmAccess(db);
+  const access = new Access(policySchema.parse({
+    owner: human, guilds: { [guildId]: { channels: { [channelId]: "off" } } },
+  }), db, base.client, owner);
+  const { events, payloads } = subscribeAndCapture(db, access);
+  await events.subscribe(owner, subscription("discord.command.invoked"));
+  const commands = new Commands(db, false, async () => {});
+  await commands.sync(null, false);
+  const interactions = new Interactions(db, access.client, access, commands, events);
+  const replies: object[] = [];
+  await interactions.accept(userInstallInteraction({
+    channel: null,
+    deferReply: async () => {},
+    editReply: async (payload: object) => { replies.push(payload); },
+  }));
+  await events.tick();
+  expect(payloads).toEqual([]);
+  expect(replies).toHaveLength(1);
   expect(db.db.query("SELECT id FROM interactions").all()).toEqual([]);
   db.db.close();
 });
