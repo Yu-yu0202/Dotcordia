@@ -26,6 +26,12 @@ export const location = z.strictObject({
 });
 export const routeSchema = location.extend({
   userId: id, addressed: z.boolean(), targetAuthorId: id.optional(), commandScope: id.nullable().optional(),
+  userInstall: z.strictObject({
+    applicationId: id,
+    context: z.enum(["guild", "bot_dm", "private_channel"]),
+    channelType: z.number().int().min(0).max(255),
+    guildInstallOwner: z.union([id, z.literal("0")]).optional(),
+  }).optional(),
 });
 export type Location = z.infer<typeof location>;
 export type Route = z.infer<typeof routeSchema>;

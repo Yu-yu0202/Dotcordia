@@ -37,7 +37,7 @@ export function dmAccess(db: Store, rest: object = {}, extras: object = {}) {
     type: 1, id: channelId, recipientIds: [human], isDMBased: () => true, isThread: () => false, ...extras,
   };
   const client = {
-    user: { id: bot }, isReady: () => true, channels: {
+    user: { id: bot }, application: { id: application }, isReady: () => true, channels: {
       cache: new Map([[channelId, dm]]), fetch: async (id: string) => id === channelId ? dm : null,
     },
     rest,

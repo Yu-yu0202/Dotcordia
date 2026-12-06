@@ -1,5 +1,5 @@
 import {
-  Events as DiscordEvents, type Message, type MessageReaction, type PartialMessage,
+  ApplicationCommandType, Events as DiscordEvents, InteractionType, type Message, type MessageReaction, type PartialMessage,
   type PartialMessageReaction, type PartialUser, type User,
 } from "discord.js";
 import { Access, locate } from "./access.ts";
@@ -17,6 +17,17 @@ export class Gateway {
     private interactions: Interactions, private log: Log) {}
   bind() {
     const client = this.access.client;
+    const interactionChannels = new Map<string, unknown>();
+    client.on("raw", (packet: unknown) => {
+      if (!packet || typeof packet !== "object") return;
+      const { t, d } = packet as { t?: unknown; d?: {
+        id?: unknown; type?: unknown; data?: { type?: unknown }; channel?: unknown;
+      } };
+      if (t !== "INTERACTION_CREATE" || d?.type !== InteractionType.ApplicationCommand ||
+          d.data?.type !== ApplicationCommandType.ChatInput || typeof d.id !== "string") return;
+      interactionChannels.set(d.id, d.channel);
+      if (interactionChannels.size > 256) interactionChannels.delete(interactionChannels.keys().next().value!);
+    });
     client.on(DiscordEvents.MessageCreate, (m) => this.run(() => this.message(m, false)));
     client.on(DiscordEvents.MessageUpdate, (old, m) => {
       // Unfurls, pins, and other metadata updates can repeat the same edit timestamp.
@@ -32,7 +43,9 @@ export class Gateway {
     client.on(DiscordEvents.MessageReactionRemove, (reaction, user, details) =>
       this.run(() => this.reaction(reaction, user, details.burst, false)));
     client.on(DiscordEvents.InteractionCreate, (i) => {
-      if (i.isChatInputCommand()) this.run(() => this.interactions.accept(i), 96);
+      const rawChannel = interactionChannels.get(i.id);
+      interactionChannels.delete(i.id);
+      if (i.isChatInputCommand()) this.run(() => this.interactions.accept(i, rawChannel), 96);
     });
   }
   private run(work: () => Promise<void>, limit = 64) {
