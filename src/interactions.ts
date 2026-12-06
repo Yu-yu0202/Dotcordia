@@ -4,7 +4,7 @@ import {
 } from "discord.js";
 import { Access, locate } from "./access.ts";
 import { Commands, ask } from "./commands.ts";
-import { mode } from "./config.ts";
+import { id, mode } from "./config.ts";
 import { allowedMentions, splitMessage } from "./discord-data.ts";
 import type { Location, Route } from "./event-schema.ts";
 import { Events } from "./events.ts";
@@ -13,6 +13,8 @@ import { Denied, ToolError } from "./util.ts";
 
 type Pending = { route: string; application: string; token: string; expires: number };
 const lifetime = 15 * 60_000;
+type InteractionChannel = { id: string; type: number; parent_id?: string | null };
+type UserInstallLocation = { location: Location; channelType: number };
 export class Interactions {
   constructor(private store: Store, private client: Client, private access: Access,
     private commands: Commands, private events: Events, private now = Date.now) {}
@@ -36,7 +38,32 @@ export class Interactions {
     if (guildInstallOwner !== undefined) return { kind: "guild" as const };
     return null;
   }
-  async accept(i: ChatInputCommandInteraction) {
+  private userInstallLocation(i: ChatInputCommandInteraction, value: unknown): UserInstallLocation | null {
+    if (!value || typeof value !== "object") return null;
+    const channel = value as InteractionChannel;
+    if (!id.safeParse(channel.id).success || channel.id !== i.channelId ||
+        !Number.isSafeInteger(channel.type) || (channel.parent_id != null && !id.safeParse(channel.parent_id).success)) return null;
+    const isThread = [10, 11, 12].includes(channel.type);
+    const parentId = channel.parent_id ?? null;
+    if (i.guildId !== null) {
+      if (!id.safeParse(i.guildId).success || channel.type === 1 || channel.type === 3 ||
+          (isThread && !id.safeParse(parentId).success)) return null;
+      return {
+        location: {
+          guildId: i.guildId, channelId: channel.id,
+          threadId: isThread ? channel.id : null, parentId,
+        },
+        channelType: channel.type,
+      };
+    }
+    if (channel.type !== 1 && channel.type !== 3) return null;
+    if (i.context === InteractionContextType.BotDM && channel.type !== 1) return null;
+    return {
+      location: { guildId: null, channelId: channel.id, threadId: null, parentId: null },
+      channelType: channel.type,
+    };
+  }
+  async accept(i: ChatInputCommandInteraction, rawChannel?: unknown) {
     const installation = this.installation(i);
     if (i.user.bot || !this.access.user(i.user.id) || !installation ||
         (installation.kind === "guild" && (i.guildId ? !this.access.cfg.guilds[i.guildId] : !this.access.cfg.dm))) {
@@ -55,14 +82,11 @@ export class Interactions {
       let userInstall: NonNullable<Route["userInstall"]> | undefined;
       let c: Awaited<ReturnType<Access["channel"]>> | undefined;
       if (installation.kind === "user") {
-        const knownChannel = i.channel;
-        if (i.guildId !== null && (!knownChannel || knownChannel.id !== i.channelId)) throw new Denied();
-        location = knownChannel?.id === i.channelId
-          ? locate(knownChannel)
-          : { guildId: i.guildId, channelId: i.channelId!, threadId: null, parentId: null };
-        if (location.guildId !== i.guildId) throw new Denied();
+        const rawLocation = this.userInstallLocation(i, rawChannel);
+        if (!rawLocation) throw new Denied();
+        location = rawLocation.location;
         userInstall = {
-          applicationId: i.applicationId, context: installation.context,
+          applicationId: i.applicationId, context: installation.context, channelType: rawLocation.channelType,
           ...(installation.guildInstallOwner === undefined ? {} : { guildInstallOwner: installation.guildInstallOwner }),
         };
         const route: Route = { ...location, userId: i.user.id, addressed: true, userInstall };

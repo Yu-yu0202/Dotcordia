@@ -29,6 +29,7 @@ export const routeSchema = location.extend({
   userInstall: z.strictObject({
     applicationId: id,
     context: z.enum(["guild", "bot_dm", "private_channel"]),
+    channelType: z.number().int().min(0).max(255),
     guildInstallOwner: z.union([id, z.literal("0")]).optional(),
   }).optional(),
 });

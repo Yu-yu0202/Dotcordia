@@ -166,6 +166,14 @@ export class Access implements EventAccess {
       install.context === "bot_dm" ? "0" : undefined;
     if (install.guildInstallOwner !== undefined && install.guildInstallOwner !== expectedGuildOwner) return false;
     if (route.commandScope !== undefined && route.commandScope !== null) return false;
+    if (route.guildId !== null) {
+      if (!this.cfg.guilds[route.guildId]) return false;
+      if (route.threadId !== null) {
+        if (install.channelType === ChannelType.PrivateThread || route.threadId !== route.channelId ||
+            !route.parentId || this.explicit(route.guildId, route.parentId) === undefined) return false;
+        if (!this.cfg.inheritThreads && this.explicit(route.guildId, route.channelId) === undefined) return false;
+      } else if (this.explicit(route.guildId, route.channelId, route.parentId) === undefined) return false;
+    }
     const channelOff = (channelId: string) => this.override(channelId) === "off" ||
       (route.guildId !== null && this.cfg.guilds[route.guildId]?.channels[channelId] === "off");
     if (channelOff(route.channelId) ||

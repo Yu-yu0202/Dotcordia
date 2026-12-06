@@ -1,5 +1,7 @@
 import { expect, test } from "bun:test";
-import { ApplicationIntegrationType, ChannelType, Collection, InteractionContextType, MessageFlags,
+import { EventEmitter } from "node:events";
+import { ApplicationCommandType, ApplicationIntegrationType, ChannelType, Collection, InteractionContextType,
+  InteractionType, MessageFlags,
   type Channel, type ChatInputCommandInteraction, type Client,
   type Message, type PartialMessageReaction, type PartialUser } from "discord.js";
 import { Access } from "../src/access.ts";
@@ -35,10 +37,6 @@ const subscribeAndCapture = (db: ReturnType<typeof store>, access: Access) => {
 };
 const userInstallInteraction = (overrides: object = {}) => ({
   id: messageId, channelId, guildId, commandGuildId: null, commandName: "ask", commandId,
-  channel: {
-    type: ChannelType.GuildText, id: channelId, guildId, parentId: null,
-    isDMBased: () => false, isThread: () => false,
-  },
   user: { id: human, username: "tester" }, applicationId: application, token: "private-token",
   context: InteractionContextType.Guild,
   authorizingIntegrationOwners: { [ApplicationIntegrationType.UserInstall]: human },
@@ -46,6 +44,9 @@ const userInstallInteraction = (overrides: object = {}) => ({
   deferReply: async () => {}, reply: async () => {}, editReply: async () => {},
   ...overrides,
 }) as unknown as ChatInputCommandInteraction;
+const rawInteractionChannel = (id = channelId, type = ChannelType.GuildText, parent_id?: string) => ({
+  id, type, ...(parent_id ? { parent_id } : {}),
+});
 
 test("Discord gateway converts create, edit, partial deletion and partial reactions; ignores bot loops", async () => {
   const db = store();
@@ -143,7 +144,9 @@ test("User Install /ask works in a guild without bot access and replies privatel
       return { id: commandId };
     },
   });
-  const access = new Access(policySchema.parse({ owner: human }), db, base.client, owner);
+  const access = new Access(policySchema.parse({
+    owner: human, guilds: { [guildId]: { channels: { [channelId]: "all" } } },
+  }), db, base.client, owner);
   const { events, payloads } = subscribeAndCapture(db, access);
   await events.subscribe(owner, subscription("discord.command.invoked"));
   const commands = new Commands(db, false, async () => {});
@@ -154,7 +157,7 @@ test("User Install /ask works in a guild without bot access and replies privatel
       [ApplicationIntegrationType.GuildInstall]: guildId,
       [ApplicationIntegrationType.UserInstall]: human,
     },
-  }));
+  }), rawInteractionChannel());
   await events.tick();
   expect(payloads[0]?.data).toMatchObject({
     guildId, channelId, interactionId: messageId, user: { id: human }, visibility: "private",
@@ -166,10 +169,80 @@ test("User Install /ask works in a guild without bot access and replies privatel
   db.db.close();
 });
 
+test("Gateway forwards raw channel metadata for a botless guild User Install", async () => {
+  const db = store();
+  const client = Object.assign(new EventEmitter(), {
+    user: { id: bot }, application: { id: application }, channels: { cache: new Map() },
+  }) as unknown as Client;
+  const access = new Access(policySchema.parse({
+    owner: human, guilds: { [guildId]: { channels: { [channelId]: "all" } } },
+  }), db, client, owner);
+  const { events, payloads } = subscribeAndCapture(db, access);
+  await events.subscribe(owner, subscription("discord.command.invoked"));
+  const commands = new Commands(db, false, async () => {});
+  await commands.sync(null, false);
+  const interactions = new Interactions(db, client, access, commands, events);
+  const gateway = new Gateway(access, db, events, interactions, log);
+  gateway.bind();
+  const interaction = userInstallInteraction({
+    isChatInputCommand: () => true,
+  });
+  client.emit("raw", {
+    t: "INTERACTION_CREATE",
+    d: {
+      id: messageId, type: InteractionType.ApplicationCommand,
+      data: { type: ApplicationCommandType.ChatInput },
+      channel: rawInteractionChannel(),
+    },
+  });
+  client.emit("interactionCreate", interaction);
+  await gateway.stop();
+  await events.tick();
+  expect(payloads[0]?.data).toMatchObject({
+    guildId, channelId, interactionId: messageId, user: { id: human }, visibility: "private",
+  });
+  expect(client.channels.cache.size).toBe(0);
+  db.db.close();
+});
+
+test("User Install guild routes require configured channels and public-thread inheritance rules", async () => {
+  const db = store();
+  const base = dmAccess(db);
+  const access = new Access(policySchema.parse({
+    owner: human, inheritThreads: false,
+    guilds: { [guildId]: { channels: { [channelId]: "all" } } },
+  }), db, base.client, owner);
+  const { events, payloads } = subscribeAndCapture(db, access);
+  await events.subscribe(owner, subscription("discord.command.invoked"));
+  const commands = new Commands(db, false, async () => {});
+  await commands.sync(null, false);
+  const interactions = new Interactions(db, access.client, access, commands, events);
+  await interactions.accept(userInstallInteraction({
+    id: messageId, channelId: other,
+  }), rawInteractionChannel(other));
+  await interactions.accept(userInstallInteraction({
+    id: "121212121212121212", channelId: threadId,
+  }), rawInteractionChannel(threadId, ChannelType.PublicThread, channelId));
+  access.cfg.guilds[guildId]!.channels[threadId] = "all";
+  await interactions.accept(userInstallInteraction({
+    id: "131313131313131313", channelId: threadId,
+  }), rawInteractionChannel(threadId, ChannelType.PublicThread, channelId));
+  await interactions.accept(userInstallInteraction({
+    id: "141414141414141414", channelId: threadId,
+  }), rawInteractionChannel(threadId, ChannelType.PrivateThread, channelId));
+  await events.tick();
+  expect(payloads).toHaveLength(1);
+  expect(payloads[0]?.data).toMatchObject({ channelId: threadId, threadId, parentId: channelId });
+  db.db.close();
+});
+
 test("global dynamic User Install commands honor management revocation at delivery and response", async () => {
   const db = store();
   const base = dmAccess(db);
-  const access = new Access(policySchema.parse({ owner: human, manageGlobalCommands: true }), db, base.client, owner);
+  const access = new Access(policySchema.parse({
+    owner: human, manageGlobalCommands: true,
+    guilds: { [guildId]: { channels: { [channelId]: "all" } } },
+  }), db, base.client, owner);
   const { events, payloads } = subscribeAndCapture(db, access);
   await events.subscribe(owner, subscription("discord.command.invoked"));
   const commands = new Commands(db, false, async () => {});
@@ -180,14 +253,14 @@ test("global dynamic User Install commands honor management revocation at delive
   await interactions.accept(userInstallInteraction({
     commandName: "workflow",
     options: { data: [] },
-  }));
+  }), rawInteractionChannel());
   await events.tick();
   expect(payloads[0]?.data).toMatchObject({ command: { name: "workflow" } });
 
   const pendingId = "121212121212121212";
   await interactions.accept(userInstallInteraction({
     id: pendingId, commandName: "workflow", options: { data: [] },
-  }));
+  }), rawInteractionChannel());
   access.cfg.manageGlobalCommands = false;
   await events.tick();
   expect(payloads).toHaveLength(1);
@@ -208,9 +281,8 @@ test("User Install /ask accepts PrivateChannel without enabling Bot DMs", async 
   const interactions = new Interactions(db, access.client, access, commands, events);
   await interactions.accept(userInstallInteraction({
     guildId: null,
-    channel: { type: ChannelType.GroupDM, id: channelId, isDMBased: () => true, isThread: () => false },
     context: InteractionContextType.PrivateChannel,
-  }));
+  }), rawInteractionChannel(channelId, ChannelType.GroupDM));
   await events.tick();
   expect(payloads[0]?.data).toMatchObject({ guildId: null, channelId, user: { id: human } });
   db.db.close();
@@ -253,7 +325,7 @@ test("Guild Install controls remain available while channel routing is off", asy
   db.db.close();
 });
 
-test("User Install threads preserve cached parent location and honor the parent's off mode", async () => {
+test("User Install threads preserve raw parent location and honor the parent's off mode", async () => {
   const db = store();
   const base = dmAccess(db);
   const access = new Access(policySchema.parse({
@@ -264,13 +336,9 @@ test("User Install threads preserve cached parent location and honor the parent'
   const commands = new Commands(db, false, async () => {});
   await commands.sync(null, false);
   const interactions = new Interactions(db, access.client, access, commands, events);
-  const thread = {
-    type: ChannelType.PublicThread, id: threadId, guildId, parentId: channelId,
-    isDMBased: () => false, isThread: () => true,
-  } as unknown as Channel;
   await interactions.accept(userInstallInteraction({
-    channelId: threadId, channel: thread,
-  }));
+    channelId: threadId,
+  }), rawInteractionChannel(threadId, ChannelType.PublicThread, channelId));
   await events.tick();
   expect(payloads).toEqual([]);
   expect(db.db.query("SELECT id FROM interactions").all()).toEqual([]);
@@ -290,13 +358,17 @@ test("Guild User Install interaction without channel metadata is rejected", asyn
   const interactions = new Interactions(db, access.client, access, commands, events);
   const replies: object[] = [];
   await interactions.accept(userInstallInteraction({
-    channel: null,
     deferReply: async () => {},
     editReply: async (payload: object) => { replies.push(payload); },
   }));
+  await interactions.accept(userInstallInteraction({
+    id: "121212121212121212", channelId: threadId,
+    deferReply: async () => {},
+    editReply: async (payload: object) => { replies.push(payload); },
+  }), rawInteractionChannel(threadId, ChannelType.PublicThread));
   await events.tick();
   expect(payloads).toEqual([]);
-  expect(replies).toHaveLength(1);
+  expect(replies).toHaveLength(2);
   expect(db.db.query("SELECT id FROM interactions").all()).toEqual([]);
   db.db.close();
 });
@@ -339,7 +411,9 @@ test("User Install interactions reject unallowlisted actors and mismatched insta
 test("User Install authorization revocation stops queued delivery and private response", async () => {
   const db = store();
   const base = dmAccess(db);
-  const access = new Access(policySchema.parse({ owner: human, users: [other] }), db, base.client, owner);
+  const access = new Access(policySchema.parse({
+    owner: human, users: [other], guilds: { [guildId]: { channels: { [channelId]: "all" } } },
+  }), db, base.client, owner);
   const { events, payloads } = subscribeAndCapture(db, access);
   await events.subscribe(owner, subscription("discord.command.invoked"));
   const commands = new Commands(db, false, async () => {});
@@ -348,7 +422,7 @@ test("User Install authorization revocation stops queued delivery and private re
   await interactions.accept(userInstallInteraction({
     user: { id: other, username: "authorized" },
     authorizingIntegrationOwners: { [ApplicationIntegrationType.UserInstall]: other },
-  }));
+  }), rawInteractionChannel());
   db.db.run("INSERT INTO channel_modes VALUES (?,?)", [channelId, "off"]);
   await events.tick();
   expect(payloads).toEqual([]);
