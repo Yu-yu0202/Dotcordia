@@ -29,7 +29,7 @@ type Subscription = {
 };
 type Delivery = { subscription: string; event_id: string; body: string; route: string; expires: number; attempts: number };
 export interface EventAccess {
-  filter(owner: string, filters: Filters): Promise<void>;
+  filter(owner: string, filters: Filters, name?: EventName): Promise<void>;
   eligible(owner: string, route: Route, name: EventName): Promise<boolean>;
   current(owner: string): boolean;
 }
@@ -77,7 +77,7 @@ export class Events {
   async subscribe(owner: string, params: unknown) {
     const p = parse(subscribe, params);
     const url = this.url(p.delivery.url);
-    await this.access.filter(owner, p.arguments);
+    await this.access.filter(owner, p.arguments, p.name);
     const id = this.subscriptionId(owner, url, p.name, p.arguments);
     return this.locks.run(id, async () => {
       const count = () => this.store.db.query<{ n: number }, [number]>(

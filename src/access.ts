@@ -129,8 +129,9 @@ export class Access implements EventAccess {
     if (!botId) throw new Denied();
     return Promise.all([this.member(guildId, this.cfg.owner, true), this.member(guildId, botId, true)]);
   }
-  async filter(owner: string, filters: Filters) {
+  async filter(owner: string, filters: Filters, name?: EventName) {
     if (!this.current(owner) || (filters.userId && !this.user(filters.userId))) throw new Denied();
+    if (name === "discord.command.invoked") return;
     if (filters.guildId === null && !this.cfg.dm) throw new Denied();
     if (filters.guildId) {
       this.guild(filters.guildId);
@@ -147,12 +148,30 @@ export class Access implements EventAccess {
   }
   async eligible(owner: string, route: Route, name: EventName) {
     if (!this.current(owner)) return false;
-    if (route.targetAuthorId && route.targetAuthorId !== this.client.user?.id && !this.user(route.targetAuthorId)) return false;
     if (route.commandScope !== undefined) this.commandManage(route.commandScope);
+    if (route.userInstall) return this.userInstallEligible(owner, route, name);
+    if (route.targetAuthorId && route.targetAuthorId !== this.client.user?.id && !this.user(route.targetAuthorId)) return false;
     const c = await this.channel(route.channelId, route.userId, true);
     if (locate(c).guildId !== route.guildId || locate(c).threadId !== route.threadId || locate(c).parentId !== route.parentId) return false;
     if (name === "discord.command.invoked" && this.mode(c) !== "off") return true;
     return this.eligibleMode(c, route.addressed);
+  }
+  private userInstallEligible(owner: string, route: Route, name: EventName) {
+    const install = route.userInstall!;
+    if (name !== "discord.command.invoked" || !this.current(owner) || !this.user(route.userId) ||
+        install.applicationId !== this.client.application?.id) return false;
+    if ((install.context === "guild") !== (route.guildId !== null)) return false;
+    if (install.context === "bot_dm" && !this.cfg.dm) return false;
+    const expectedGuildOwner = install.context === "guild" ? route.guildId :
+      install.context === "bot_dm" ? "0" : undefined;
+    if (install.guildInstallOwner !== undefined && install.guildInstallOwner !== expectedGuildOwner) return false;
+    if (route.commandScope !== undefined && route.commandScope !== null) return false;
+    const channelOff = (channelId: string) => this.override(channelId) === "off" ||
+      (route.guildId !== null && this.cfg.guilds[route.guildId]?.channels[channelId] === "off");
+    if (channelOff(route.channelId) ||
+        (route.threadId !== null && (!route.parentId || route.threadId !== route.channelId || channelOff(route.parentId)))) return false;
+    if (install.context === "bot_dm" && this.cfg.dmMode === "off") return false;
+    return true;
   }
   eligibleMode(channel: Channel, addressed: boolean) {
     const m = this.mode(channel);

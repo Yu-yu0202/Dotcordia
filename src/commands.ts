@@ -34,9 +34,12 @@ export class Commands {
   private async apply(guildId: string | null, dynamic: boolean) {
     this.mark(guildId, 0);
     const contexts = guildId === null
-      ? { integration_types: [ApplicationIntegrationType.GuildInstall],
-          contexts: this.dm ? [InteractionContextType.BotDM] : [InteractionContextType.Guild] }
+      ? { integration_types: [ApplicationIntegrationType.GuildInstall, ApplicationIntegrationType.UserInstall],
+          contexts: [InteractionContextType.Guild, ...(this.dm ? [InteractionContextType.BotDM] : []),
+            InteractionContextType.PrivateChannel] }
       : {};
+    const botDmOnly = { integration_types: [ApplicationIntegrationType.GuildInstall],
+      contexts: [InteractionContextType.BotDM] };
     const build = (d: CommandDefinition) => ({
       type: ApplicationCommandType.ChatInput, name: d.name, description: d.description,
       options: [...d.options].sort((a, b) => Number(b.required) - Number(a.required)).map((o) => ({
@@ -45,11 +48,11 @@ export class Commands {
       })), ...contexts,
     });
     const builtin = guildId === null ? [
-      { ...build(ask(null)), contexts: [InteractionContextType.Guild, ...(this.dm ? [InteractionContextType.BotDM] : [])] },
+      build(ask(null)),
       ...(this.dm ? [
-        { name: "status", description: "Check Dotcordia delivery status", ...contexts },
-        { name: "help", description: "How to use Dotcordia", ...contexts },
-        { name: "channel", description: "View or set event routing in this channel", ...contexts, options: [{
+        { name: "status", description: "Check Dotcordia delivery status", ...botDmOnly },
+        { name: "help", description: "How to use Dotcordia", ...botDmOnly },
+        { name: "channel", description: "View or set event routing in this channel", ...botDmOnly, options: [{
           type: ApplicationCommandOptionType.String, name: "mode", description: "Event delivery mode",
           choices: ["all", "mentions", "off"].map((v) => ({ name: v, value: v })),
         }] },
@@ -63,7 +66,7 @@ export class Commands {
       }] },
     ];
     const custom = dynamic ? this.list(guildId).map((d) => ({
-      ...build(d), ...(guildId === null ? { contexts: [InteractionContextType.Guild, ...(this.dm ? [InteractionContextType.BotDM] : [])] } : {}),
+      ...build(d),
     })) : [];
     await this.replace(guildId, [...builtin, ...custom]);
     this.mark(guildId, 1);

@@ -12,7 +12,7 @@ Discord Bot API ← 操作 ACL・重複防止 ← /mcp ← OAuth 認証済みの
 ### Discord Bot と設定
 
 1. [Discord Developer Portal](https://discord.com/developers/applications) で **Dotcordia 専用**の Application と Bot を作成します。**Message Content Intent** をオンにし、**Interactions Endpoint URL** は設定しません。Interaction は Gateway で受信します。
-2. **Guild Install** を有効にし、`bot` と `applications.commands` で自分のテストサーバーにインストールします。Bot DM のグローバルコマンドには、Bot と利用者の共通サーバーが必要です。最初は `View Channel`, `Read Message History`, `Send Messages` だけで始め、必要なチャンネルにだけ権限を与えてください。`Administrator` は不要です。
+2. **Guild Install** と **User Install** の両方を有効にします。Guild Install は `bot` と `applications.commands` でテストサーバーにインストールし、User Install は `applications.commands` を含むインストールリンクで各許可ユーザー自身に追加してもらいます。Bot DM の Guild Install コマンドには、Bot と利用者の共通サーバーが必要です。User Install では Bot 未参加 Guild や他人との DM / グループ DM でも、設定済みの許可ユーザーが `/ask` と global 動的コマンドを実行できます。最初は Guild Install に `View Channel`, `Read Message History`, `Send Messages` だけを付与してください。`Administrator` は不要です。
 3. Discord の Developer Mode で自分の User ID をコピーします。下記ファイルを作り、`.env` に Bot Token を、`config.json` に自分の `owner` を設定します。DM だけを試すなら `"guilds": {}` に、テストチャンネルも使うなら例の Guild/Channel ID を差し替えます。ID は JSON の文字列です。
 
 ```sh
@@ -101,12 +101,14 @@ ID を省略するとリモート MCP 定義と Skills だけのポータブル�
 | --- | --- |
 | メッセージ | 作成・編集・削除。本文、添付メタデータ、同一チャンネル内の返信先、メンション、投稿時刻、URL。履歴は許可された人間とこの Bot の投稿のみ。 |
 | リアクション | Unicode / カスタム絵文字の追加・削除を別々に購読。キャッシュにない場合も対象メッセージを取得。Tools で一覧、許可された反応ユーザー、追加、Bot 自身の反応の削除。承認としては扱いません。 |
-| 標準コマンド | グローバル `/ask prompt:…` を Dots に届けます。Guild で利用でき、Bot DM では `dm: true` の場合に利用できます。許可ユーザーと対象チャンネルの ACL が適用されます。`/status`、`/help`、`/channel [mode]` は内部処理でイベントとしては配信しません。 |
-| 動的コマンド | `discord_create_command` / `discord_update_command` / `discord_delete_command`、一覧・再同期。既定は global（専用管理フラグが必要）。ユーザーが Guild 限定を求めた場合は Guild 単位（管理フラグとオーナーの `Manage Server` が必要）にもできます。`purpose` は Dots 向けの用途、引数は string/integer/number/boolean。ブリッジでコードを実行する機能ではありません。 |
+| 標準コマンド | グローバル `/ask prompt:…` を Dots に届けます。Guild Install では設定済み Guild / チャンネル ACL が適用されます。User Install では許可ユーザー本人が自身のインストールから明示的に呼び出す場合に限り、Bot が Guild / チャンネルを取得できなくても利用できます。Bot DM は従来どおり `dm: true` が必要です。`/status`、`/help`、`/channel [mode]` は従来の Bot 側 ACL のままで、User Install 用の権限昇格には使えません。 |
+| 動的コマンド | `discord_create_command` / `discord_update_command` / `discord_delete_command`、一覧・再同期。既定は global（専用管理フラグが必要）で、global コマンドは許可済み User Install からも実行できます。ユーザーが Guild 限定を求めた場合は Guild 単位（管理フラグとオーナーの `Manage Server` が必要）にもできます。`purpose` は Dots 向けの用途、引数は string/integer/number/boolean。ブリッジでコードを実行する機能ではありません。 |
 | チャンネル・スレッド | 許可されたテキスト・アナウンス・フォーラム・カテゴリを探索。許可カテゴリ内でテキストチャンネル作成、名前・トピックの変更、既存メッセージからの公開スレッド、フォーラム投稿。権限上書きの変更は不可。 |
 | 添付 | 常にメタデータを提供。`discord_get_attachment` で許可済みメッセージの Discord CDN から最大 1 MiB の inline image（PNG/JPEG/GIF/WebP）または base64。`discord_send_file` は inline base64 のみ（1 MiB 以下、任意 URL の取得は不可）。 |
 
 * **単一オーナーの信頼モデル。** MCP 接続は設定したオーナーの権限のみ。`dm: true` のとき、DM はオーナーまたは `users` に登録した利用者それぞれと Bot の 1 対 1 に限定します。`users` の利用者は Discord 側からイベントを発生させられますが、別々の Dots アカウントや記憶で分離されません。オーナーの Dots に入力してよい利用者だけを許可してください。
+* **User Install の範囲。** `/ask` と global 動的コマンドに限り、interaction の context / authorizing integration owner が許可リスト上の実行者本人と一致する場合に利用できます。Guild Install と User Install の両方がある場合は両方の owner 値も検証し、実行者本人の User Install 経路を優先します。不一致・未許可ユーザーは拒否されます。`channel_modes` の `off` と既存の明示的な channel `off` は引き続き尊重されます。User Install の Interaction 応答は ephemeral のみで、一般メッセージ、履歴、リアクション、チャンネル管理の ACL は緩和しません。Discord Bot Token では User Install の現在の設置状態を後から照会できないため、実行時は Discord が署名した interaction metadata と最新のローカル許可設定を検証します。
+* `discord.command.invoked` の購読では Bot の Guild / Channel ACL ではなく実行者の許可設定を検証し、Guild 未設定の User Install コマンドにも購読できます。`guildId: null` フィルターは引き続き Guild 外の DM / PrivateChannel だけを選びます。これはコマンド登録の global scope を意味しません。
 * Guild、Channel の許可は `config.json` に明示します。Discord 側でも Bot とオーナーの閲覧権限・履歴閲覧権限を確認し、イベントでは実行者も確認します。スレッドは承認済みの親の公開スレッドだけで、`inheritThreads: false` の場合はそのスレッド ID 自体の許可も必要です。プライベートスレッド・グループ DM・音声チャンネルは対象外です。
 * `/channel` の **`all`** は許可利用者の全対象イベント、**`mentions`** は Bot メンションまたは Bot メッセージへの返信、対象が Bot 自身の投稿か Bot 宛ての投稿であるリアクションを扱います。`/ask` と動的コマンドは明示的な呼び出しなので `mentions` でも有効です。**`off`** はイベントを止めますが、許可済みサーバー・チャンネルの MCP Tools 権限は残ります。モード変更はオーナーか `channelAdmins`（Guild では Discord 側でも `Manage Channels` が必要）に限定し、SQLite に保存します。親設定はスレッドに継承しますが、個別設定が優先です。
 * ACL を取り消すには、許可対象を `config.json` から除いて再起動するか、Discord 側でアクセスを取り消します。イベント配送直前にも確認します。設定は再起動時に読み込みます。`manageChannels` を有効にした Guild の許可カテゴリ内で作成したチャンネルは、当該カテゴリにある間、自動で対象に加わります。作成されたチャンネルを除外したい場合は許可外カテゴリに移すか、構造管理・カテゴリ許可を解除してください。`off` だけでは読み取り許可は失効しません。
@@ -138,9 +140,9 @@ bun run demo "ローカル疎通"
 
 ### 実アカウントで行う確認（未実施）
 
-1. Discord Developer Portal の設定、Bot のオンライン表示、`/readyz` の `200`、ChatGPT OAuth の成功、接続詳細の 6 Events を確認します。`bun run demo` はここでの OAuth、Discord、ChatGPT 実接続を代替しません。
+1. Discord Developer Portal で Guild Install と User Install を有効にし、User Install の install link に `applications.commands` を含めたことを確認します。Bot のオンライン表示、`/readyz` の `200`、ChatGPT OAuth の成功、接続詳細の 6 Events も確認します。`bun run demo` はここでの OAuth、Discord、ChatGPT 実接続を代替しません。
 2. 上記 DM の例で、署名付きチャレンジが成功し、適合する DM にだけ返信が来るかを確認します。許可外の Discord アカウント・チャンネルからの発言に返信しないこと、Bot の返信から同じタスクが繰り返し起動しないことを確認します。
-3. 適切な `channelId` で `discord.reaction.added`、`discord.command.invoked` を購読し、絵文字を付けてから `/ask` を実行します。Discord に private 応答が出るか確認します。`manageCommands` をテスト Guild だけで有効にし、Dots に `/summarize` の登録・実行・変更・削除を依頼します。
+3. 適切な `channelId` で `discord.reaction.added`、`discord.command.invoked` を購読し、絵文字を付けてから Guild Install の `/ask` を実行します。次に Guild Install がないテスト Guild、Bot 以外との DM / グループ DM で、許可ユーザーの User Install `/ask` が ephemeral 応答だけを返すこと、未許可アカウントと User Install owner 不一致が拒否されることを確認します。`manageGlobalCommands` を有効にして global `/summarize` の User Install 実行も試します。これらの実アカウントでの User Install 確認はまだ実施していません。
 4. テストチャンネルで `/channel off`、ユーザー/チャンネル ACL の変更、監視停止を試し、配送が止まるか確認します。再起動後にも有効な購読と登録済みコマンドが残るか確認します。
 5. ワークスペースと通知 Skills を使い、公開範囲を確認してテストスレッドへ一度だけ通知します。定期レポートのスケジュールは Work / Dots 側で設定してください。
 
