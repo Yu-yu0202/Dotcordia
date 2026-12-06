@@ -345,6 +345,27 @@ test("User Install threads preserve raw parent location and honor the parent's o
   db.db.close();
 });
 
+test("User Install thread overrides take precedence over inherited parent mode", async () => {
+  const db = store();
+  const base = dmAccess(db);
+  const access = new Access(policySchema.parse({
+    owner: human, guilds: { [guildId]: { channels: { [channelId]: "off" } } },
+  }), db, base.client, owner);
+  db.db.run("INSERT INTO channel_modes VALUES (?,?)", [threadId, "all"]);
+  const { events, payloads } = subscribeAndCapture(db, access);
+  await events.subscribe(owner, subscription("discord.command.invoked"));
+  const commands = new Commands(db, false, async () => {});
+  await commands.sync(null, false);
+  const interactions = new Interactions(db, access.client, access, commands, events);
+  await interactions.accept(userInstallInteraction({
+    channelId: threadId,
+  }), rawInteractionChannel(threadId, ChannelType.PublicThread, channelId));
+  await events.tick();
+  expect(payloads).toHaveLength(1);
+  expect(payloads[0]?.data).toMatchObject({ channelId: threadId, threadId, parentId: channelId });
+  db.db.close();
+});
+
 test("Guild User Install interaction without channel metadata is rejected", async () => {
   const db = store();
   const base = dmAccess(db);

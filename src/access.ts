@@ -171,14 +171,20 @@ export class Access implements EventAccess {
       if (route.threadId !== null) {
         if (install.channelType === ChannelType.PrivateThread || route.threadId !== route.channelId ||
             !route.parentId || this.explicit(route.guildId, route.parentId) === undefined) return false;
-        if (!this.cfg.inheritThreads && this.explicit(route.guildId, route.channelId) === undefined) return false;
-      } else if (this.explicit(route.guildId, route.channelId, route.parentId) === undefined) return false;
+        const threadMode = this.explicit(route.guildId, route.channelId);
+        if (!this.cfg.inheritThreads && threadMode === undefined) return false;
+        const effectiveMode = this.override(route.channelId) ?? threadMode ??
+          this.override(route.parentId) ?? this.explicit(route.guildId, route.parentId);
+        if (effectiveMode === "off") return false;
+      } else {
+        const channelMode = this.explicit(route.guildId, route.channelId, route.parentId);
+        if (channelMode === undefined || (this.override(route.channelId) ?? channelMode) === "off") return false;
+      }
+    } else {
+      const channelMode = this.override(route.channelId) ??
+        (install.context === "bot_dm" ? this.cfg.dmMode : "all");
+      if (channelMode === "off") return false;
     }
-    const channelOff = (channelId: string) => this.override(channelId) === "off" ||
-      (route.guildId !== null && this.cfg.guilds[route.guildId]?.channels[channelId] === "off");
-    if (channelOff(route.channelId) ||
-        (route.threadId !== null && (!route.parentId || route.threadId !== route.channelId || channelOff(route.parentId)))) return false;
-    if (install.context === "bot_dm" && this.cfg.dmMode === "off") return false;
     return true;
   }
   eligibleMode(channel: Channel, addressed: boolean) {
